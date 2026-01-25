@@ -1,0 +1,46 @@
+# Deribit Options Analysis System
+# Docker Compose Configuration
+
+version: '3.8'
+
+services:
+  dashboard:
+    build: .
+    container_name: derioption-dashboard
+    ports:
+      - "8520:8520"
+    volumes:
+      - ./data:/app/data
+      - ./logs:/app/logs
+      - ./config.yaml:/app/config.yaml:ro
+    environment:
+      - DERIBIT_CLIENT_ID=${DERIBIT_CLIENT_ID}
+      - DERIBIT_CLIENT_SECRET=${DERIBIT_CLIENT_SECRET}
+      - DERIBIT_ENV=${DERIBIT_ENV:-test}
+      - TELEGRAM_BOT_TOKEN=${TELEGRAM_BOT_TOKEN:-}
+      - TELEGRAM_CHAT_ID=${TELEGRAM_CHAT_ID:-}
+      - DISCORD_WEBHOOK_URL=${DISCORD_WEBHOOK_URL:-}
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8520/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 10s
+
+  # Optional: Redis cache for faster data access
+  # redis:
+  #   image: redis:7-alpine
+  #   container_name: derioption-redis
+  #   ports:
+  #     - "6379:6379"
+  #   volumes:
+  #     - redis_data:/data
+  #   restart: unless-stopped
+
+# volumes:
+#   redis_data:
+
+networks:
+  default:
+    name: derioption-network
