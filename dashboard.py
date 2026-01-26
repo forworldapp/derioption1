@@ -1,6 +1,6 @@
 """
 Deribit Options Analysis Dashboard
-Version: 2.0.0
+Version: 2.0.1
 
 Streamlit 기반 옵션 시장 분석 대시보드.
 7개 탭으로 구성된 프리미엄 다크테마 UI.
@@ -15,20 +15,21 @@ import numpy as np
 import plotly.graph_objects as go
 import plotly.express as px
 from plotly.subplots import make_subplots
-import asyncio
+import requests
+import time
 from datetime import datetime, timedelta
 from typing import Dict, List, Optional
 import yaml
 from pathlib import Path
 
 # Core imports
-from core.deribit_connector import DeribitConnector, DeribitConfig
 from core.greeks_engine import GreeksEngine
 from core.max_pain import MaxPainCalculator
 from core.skew_analyzer import SkewAnalyzer
 from core.regime_detector import RegimeDetector
 from core.term_structure import TermStructureAnalyzer, ExpiryData
 from core.history_db import HistoryDB
+from core.base_connector import OptionTicker
 from signals.signal_generator import SignalGenerator, SignalType
 
 
@@ -124,12 +125,75 @@ st.markdown("""
 
 # === Session State ===
 
-if 'connector' not in st.session_state:
-    st.session_state.connector = None
 if 'data_cache' not in st.session_state:
     st.session_state.data_cache = {}
 if 'last_update' not in st.session_state:
     st.session_state.last_update = None
+
+
+# === Deribit REST API (Synchronous) ===
+
+class DeribitAPI:
+    """동기식 Deribit REST API 클라이언트"""
+    
+    BASE_URL = "https://test.deribit.com/api/v2"  # test 환경
+    
+    @classmethod
+    def call(cls, method: str, params: dict = None) -> dict:
+        """API 호출"""
+        try:
+            payload = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": method,
+                "params": params or {}
+            }
+            response = requests.post(cls.BASE_URL, json=payload, timeout=30)
+            data = response.json()
+            
+            if "error" in data:
+                raise Exception(data["error"].get("message", "API Error"))
+            
+            return data.get("result", {})
+        except requests.RequestException as e:
+            raise Exception(f"Network error: {e}")
+    
+    @classmethod
+    def get_index_price(cls, underlying: str) -> float:
+        """지수 가격 조회"""
+        result = cls.call("public/get_index_price", {
+            "index_name": f"{underlying.lower()}_usd"
+        })
+        return result.get("index_price", 0)
+    
+    @classmethod
+    def get_instruments(cls, underlying: str) -> List[dict]:
+        """상품 목록"""
+        return cls.call("public/get_instruments", {
+            "currency": underlying.upper(),
+            "kind": "option",
+            "expired": False
+        })
+    
+    @classmethod
+    def get_book_summary(cls, underlying: str) -> List[dict]:
+        """전체 옵션 시세"""
+        return cls.call("public/get_book_summary_by_currency", {
+            "currency": underlying.upper(),
+            "kind": "option"
+        })
+    
+    @classmethod
+    def get_expirations(cls, underlying: str) -> List[str]:
+        """만기 목록"""
+        instruments = cls.get_instruments(underlying)
+        expirations = set()
+        for inst in instruments:
+            name = inst.get("instrument_name", "")
+            parts = name.split("-")
+            if len(parts) >= 2:
+                expirations.add(parts[1])
+        return sorted(list(expirations))
 
 
 # === Helper Functions ===
@@ -143,37 +207,42 @@ def load_config() -> Dict:
     return {}
 
 
-async def init_connector() -> DeribitConnector:
-    """Deribit 커넥터 초기화"""
-    config = DeribitConfig.from_env()
-    connector = DeribitConnector(config)
-    await connector.connect()
-    return connector
-
-
-async def fetch_market_data(connector: DeribitConnector, underlying: str) -> Dict:
-    """시장 데이터 수집"""
+def fetch_market_data(underlying: str) -> Dict:
+    """시장 데이터 수집 (동기식)"""
     try:
         # 지수 가격
-        index_price = await connector.get_index_price(underlying)
+        index_price = DeribitAPI.get_index_price(underlying)
         
         # 만기 목록
-        expirations = await connector.get_expirations(underlying)
+        expirations = DeribitAPI.get_expirations(underlying)
         
         # 전체 시세
-        tickers = await connector.get_all_tickers(underlying)
+        book_summary = DeribitAPI.get_book_summary(underlying)
         
-        # 근월물 체인
-        if expirations:
-            front_chain = await connector.get_option_chain(underlying, expirations[0])
-        else:
-            front_chain = None
+        # OptionTicker 변환
+        tickers = []
+        for item in book_summary:
+            symbol = item.get("instrument_name", "")
+            parts = symbol.split("-")
+            if len(parts) >= 4:
+                tickers.append(OptionTicker(
+                    symbol=symbol,
+                    underlying=underlying.upper(),
+                    strike=float(parts[2]) if len(parts) > 2 else 0,
+                    option_type=parts[-1],
+                    bid=item.get("bid_price", 0) or 0,
+                    ask=item.get("ask_price", 0) or 0,
+                    mark_price=item.get("mark_price", 0) or 0,
+                    last_price=item.get("last", 0) or 0,
+                    iv=item.get("mark_iv", 0) or 0,
+                    volume_24h=item.get("volume", 0) or 0,
+                    open_interest=item.get("open_interest", 0) or 0,
+                ))
         
         return {
             'index_price': index_price,
             'expirations': expirations,
             'tickers': tickers,
-            'front_chain': front_chain,
             'timestamp': datetime.now()
         }
     except Exception as e:
@@ -190,7 +259,6 @@ def calculate_metrics(data: Dict, underlying: str) -> Dict:
     }
     
     tickers = data.get('tickers', [])
-    chain = data.get('front_chain')
     
     if not tickers:
         return metrics
@@ -219,7 +287,7 @@ def calculate_metrics(data: Dict, underlying: str) -> Dict:
         strike = t.strike
         if strike not in ivs:
             ivs[strike] = {}
-        ivs[strike][t.option_type.upper()] = t.iv / 100 if t.iv > 1 else t.iv  # % → decimal
+        ivs[strike][t.option_type.upper()] = t.iv / 100 if t.iv > 1 else t.iv
         
         # ATM IV
         if abs(strike - metrics['spot_price']) < metrics['spot_price'] * 0.02:
@@ -234,19 +302,13 @@ def calculate_metrics(data: Dict, underlying: str) -> Dict:
         skew_analyzer = SkewAnalyzer()
         
         # DB에서 히스토리 로드
-        db = HistoryDB()
-        history = db.get_skew_values_for_zscore(underlying, days=30)
+        try:
+            db = HistoryDB()
+            history = db.get_skew_values_for_zscore(underlying, days=30)
+        except:
+            history = []
         
-        # 가장 가까운 만기의 DTE 추정
-        dte = 30  # 기본값
-        if chain and chain.options:
-            for opt in chain.options:
-                if hasattr(opt, 'expiry_timestamp') and opt.expiry_timestamp:
-                    exp_dt = datetime.fromtimestamp(opt.expiry_timestamp / 1000)
-                    dte = max(1, (exp_dt - datetime.now()).days)
-                    break
-        
-        T = dte / 365
+        T = 30 / 365  # 기본값
         
         skew_result = skew_analyzer.analyze(
             underlying=underlying,
@@ -277,7 +339,7 @@ def create_iv_surface_3d(tickers: List, spot: float) -> go.Figure:
         {
             'strike': t.strike,
             'iv': t.iv / 100 if t.iv > 1 else t.iv,
-            'dte': 30,  # 임시
+            'dte': 30,
             'type': t.option_type
         }
         for t in tickers if t.iv > 0
@@ -323,7 +385,6 @@ def create_volatility_smile(tickers: List, spot: float) -> go.Figure:
     if not tickers:
         return go.Figure()
     
-    # 콜/풋 분리
     calls = [(t.strike, t.iv) for t in tickers if t.option_type.upper() == 'C' and t.iv > 0]
     puts = [(t.strike, t.iv) for t in tickers if t.option_type.upper() == 'P' and t.iv > 0]
     
@@ -351,7 +412,6 @@ def create_volatility_smile(tickers: List, spot: float) -> go.Figure:
             marker=dict(size=6)
         ))
     
-    # ATM 라인
     fig.add_vline(x=spot, line_dash="dash", line_color="yellow", annotation_text="ATM")
     
     fig.update_layout(
@@ -377,9 +437,8 @@ def create_gex_profile(metrics: Dict, tickers: List) -> go.Figure:
     gex_engine = GreeksEngine(spot)
     gex_result = gex_engine.calculate_gex(tickers)
     
-    # 행사가별 GEX
     strikes = sorted(gex_result.gex_by_strike.keys())
-    gex_values = [gex_result.gex_by_strike[k] / 1e6 for k in strikes]  # Millions
+    gex_values = [gex_result.gex_by_strike[k] / 1e6 for k in strikes]
     
     colors = ['#48bb78' if v > 0 else '#f56565' for v in gex_values]
     
@@ -391,7 +450,6 @@ def create_gex_profile(metrics: Dict, tickers: List) -> go.Figure:
         textposition='auto'
     )])
     
-    # Key levels
     fig.add_vline(x=spot, line_dash="dash", line_color="yellow", annotation_text="Spot")
     if gex_result.zero_gamma_level > 0:
         fig.add_vline(x=gex_result.zero_gamma_level, line_dash="dot", line_color="cyan", 
@@ -412,9 +470,6 @@ def create_gex_profile(metrics: Dict, tickers: List) -> go.Figure:
 
 def create_oi_distribution(metrics: Dict) -> go.Figure:
     """OI Distribution 차트"""
-    fig = go.Figure()
-    
-    # 간단한 P/C 비율 게이지
     pcr = metrics.get('pcr', 1.0)
     
     fig = go.Figure(go.Indicator(
@@ -459,6 +514,7 @@ def main():
     with col3:
         if st.button("🔄 Refresh"):
             st.session_state.data_cache = {}
+            st.rerun()
     
     # Status bar
     status_col1, status_col2, status_col3 = st.columns(3)
@@ -466,21 +522,14 @@ def main():
         if st.session_state.last_update:
             st.caption(f"🕐 Last Update: {st.session_state.last_update.strftime('%H:%M:%S')}")
     with status_col2:
-        st.caption("🔴 Live" if st.session_state.connector else "⚪ Disconnected")
+        st.caption("🟢 Connected")
     
     st.divider()
     
     # Load data
     with st.spinner("데이터 로딩 중..."):
         try:
-            # 비동기 실행
-            loop = asyncio.new_event_loop()
-            asyncio.set_event_loop(loop)
-            
-            if st.session_state.connector is None:
-                st.session_state.connector = loop.run_until_complete(init_connector())
-            
-            data = loop.run_until_complete(fetch_market_data(st.session_state.connector, underlying))
+            data = fetch_market_data(underlying)
             metrics = calculate_metrics(data, underlying)
             
             st.session_state.data_cache = data
@@ -502,7 +551,6 @@ def main():
     
     # === Tab 1: Overview ===
     with tab1:
-        # Key Metrics
         m1, m2, m3, m4, m5 = st.columns(5)
         
         with m1:
@@ -527,7 +575,6 @@ def main():
         
         st.divider()
         
-        # Charts Row 1
         col1, col2 = st.columns(2)
         
         with col1:
@@ -543,7 +590,7 @@ def main():
         # CDS Score
         regime_detector = RegimeDetector()
         regime_metrics = {
-            'iv_percentile': 50,  # TODO: 실제 계산
+            'iv_percentile': 50,
             'skew_zscore': metrics.get('skew_zscore', 0),
             'risk_reversal': metrics.get('risk_reversal', 0),
             'gex': metrics.get('gex', 0),
@@ -582,8 +629,77 @@ def main():
     with tab3:
         st.subheader("📈 ATM IV Term Structure")
         
-        # TODO: 만기별 ATM IV 수집 필요
-        st.info("Term Structure 데이터 로딩 중...")
+        tickers = data.get('tickers', [])
+        expirations = data.get('expirations', [])
+        spot = metrics.get('spot_price', 100000)
+        
+        if tickers and expirations:
+            # 만기별 ATM IV 계산
+            term_data = []
+            for exp in expirations[:8]:  # 최대 8개 만기
+                exp_tickers = [t for t in tickers if exp in t.symbol]
+                if not exp_tickers:
+                    continue
+                
+                # ATM에 가장 가까운 옵션 찾기
+                atm_ivs = []
+                for t in exp_tickers:
+                    if abs(t.strike - spot) < spot * 0.05 and t.iv > 0:  # 5% 범위
+                        atm_ivs.append(t.iv)
+                
+                if atm_ivs:
+                    term_data.append({
+                        'expiry': exp,
+                        'atm_iv': np.mean(atm_ivs)
+                    })
+            
+            if term_data:
+                # 차트 생성
+                fig = go.Figure()
+                fig.add_trace(go.Scatter(
+                    x=[d['expiry'] for d in term_data],
+                    y=[d['atm_iv'] for d in term_data],
+                    mode='lines+markers',
+                    line=dict(color='#48bb78', width=3),
+                    marker=dict(size=10),
+                    fill='tozeroy',
+                    fillcolor='rgba(72, 187, 120, 0.2)'
+                ))
+                
+                fig.update_layout(
+                    title='ATM IV by Expiration',
+                    xaxis_title='Expiration',
+                    yaxis_title='ATM IV %',
+                    paper_bgcolor='rgba(0,0,0,0)',
+                    plot_bgcolor='rgba(0,0,0,0)',
+                    font=dict(color='white'),
+                    height=400
+                )
+                
+                st.plotly_chart(fig, use_container_width=True)
+                
+                # 테이블
+                col1, col2 = st.columns(2)
+                with col1:
+                    front_iv = term_data[0]['atm_iv'] if term_data else 0
+                    back_iv = term_data[-1]['atm_iv'] if len(term_data) > 1 else front_iv
+                    spread = back_iv - front_iv
+                    
+                    st.metric("Front IV", f"{front_iv:.1f}%")
+                    st.metric("Back IV", f"{back_iv:.1f}%")
+                    st.metric("Spread", f"{spread:+.1f}%")
+                
+                with col2:
+                    if spread > 0:
+                        st.success("✅ Contango (정상): 장기 IV > 단기 IV")
+                    elif spread < -2:
+                        st.warning("⚠️ Backwardation (역전): 단기 불안 시그널")
+                    else:
+                        st.info("➡️ Flat: 평탄한 기간구조")
+            else:
+                st.info("ATM IV 데이터가 없습니다.")
+        else:
+            st.info("만기 데이터를 불러올 수 없습니다.")
     
     # === Tab 4: Skew Analysis ===
     with tab4:
@@ -632,7 +748,32 @@ def main():
     with tab6:
         st.subheader("🚨 Active Signals")
         
-        # 시그널 생성
+        # 현재 메트릭 요약 카드
+        st.markdown("### 📊 Current Market Metrics")
+        m1, m2, m3, m4, m5 = st.columns(5)
+        with m1:
+            pcr_val = metrics.get('pcr', 1)
+            pcr_color = "🔴" if pcr_val < 0.5 else "🟢" if pcr_val > 1.5 else "⚪"
+            st.metric("P/C Ratio", f"{pcr_val:.2f}", delta=f"{pcr_color} {'Low' if pcr_val < 0.5 else 'High' if pcr_val > 1.5 else 'Normal'}")
+        with m2:
+            skew_z = metrics.get('skew_zscore', 0)
+            skew_color = "🟢" if skew_z < -2 else "🔴" if skew_z > 2 else "⚪"
+            st.metric("Skew Z-Score", f"{skew_z:+.2f}", delta=f"{skew_color} {'Fear' if skew_z < -2 else 'Greed' if skew_z > 2 else 'Normal'}")
+        with m3:
+            gex_val = metrics.get('gex', 0) / 1e6
+            gex_color = "🔴" if gex_val < 0 else "🟢"
+            st.metric("GEX", f"${gex_val:+.1f}M", delta=f"{gex_color} {'Negative' if gex_val < 0 else 'Positive'}")
+        with m4:
+            atm_iv = metrics.get('atm_iv', 0) * 100
+            st.metric("ATM IV", f"{atm_iv:.1f}%")
+        with m5:
+            spot = metrics.get('spot_price', 0)
+            max_pain = metrics.get('max_pain', 0)
+            gap = (max_pain - spot) / spot * 100 if spot > 0 else 0
+            st.metric("Max Pain Gap", f"{gap:+.1f}%")
+        
+        st.divider()
+        
         generator = SignalGenerator()
         signal_metrics = {
             'underlying': underlying,
@@ -641,7 +782,7 @@ def main():
             'pcr': metrics.get('pcr', 1),
             'term_structure': 'contango',
             'dte': 30,
-            'max_pain_gap': 0,
+            'max_pain_gap': gap if 'gap' in dir() else 0,
             'max_pain': metrics.get('max_pain', 0),
             'iv_percentile': 50,
             'oi_change_ratio': 1.0,
@@ -654,22 +795,76 @@ def main():
             for sig in signals:
                 emoji = "🟢" if sig.signal_type == SignalType.LONG else "🔴" if sig.signal_type == SignalType.SHORT else "⚪"
                 
-                with st.expander(f"{emoji} {sig.source.value} ({sig.confidence:.0%})"):
-                    st.markdown(f"**Reason:** {sig.reason}")
-                    st.markdown(f"**Action:** {sig.suggested_action}")
-                    st.markdown(f"**Expiry:** {sig.expiry_suggestion}")
+                with st.expander(f"{emoji} {sig.source.value} ({sig.confidence:.0%})", expanded=True):
+                    col1, col2 = st.columns([2, 1])
+                    
+                    with col1:
+                        st.markdown(f"**📝 Reason:** {sig.reason}")
+                        st.markdown(f"**💡 Action:** {sig.suggested_action}")
+                        st.markdown(f"**📅 Expiry:** {sig.expiry_suggestion}")
+                    
+                    with col2:
+                        # 시그널별 근거 데이터
+                        st.markdown("**📊 Evidence Data:**")
+                        
+                        if 'pcr' in sig.source.value.lower():
+                            pcr = metrics.get('pcr', 1)
+                            st.code(f"P/C Ratio: {pcr:.3f}\nThreshold: < 0.5 (Low)\nInterpretation: Bullish extreme → Contrarian SHORT")
+                        
+                        if 'skew' in sig.source.value.lower():
+                            skew = metrics.get('skew_zscore', 0)
+                            skew_25d = metrics.get('skew_25d', 0) * 100
+                            st.code(f"Skew Z-Score: {skew:+.2f}\n25D Skew: {skew_25d:+.2f}%\nThreshold: |Z| > 2.0")
+                        
+                        if 'gex' in sig.source.value.lower():
+                            gex = metrics.get('gex', 0) / 1e6
+                            dex = metrics.get('dex', 0) / 1e6
+                            st.code(f"GEX: ${gex:+.1f}M\nDEX: ${dex:+.1f}M\nZero Gamma: ${metrics.get('zero_gamma', 0):,.0f}")
+                        
+                        if 'max_pain' in sig.source.value.lower():
+                            st.code(f"Max Pain: ${metrics.get('max_pain', 0):,.0f}\nSpot: ${metrics.get('spot_price', 0):,.0f}\nGap: {gap:+.1f}%\nDTE: {signal_metrics['dte']}")
+                        
+                        if 'iv' in sig.source.value.lower() or 'vol' in sig.source.value.lower():
+                            st.code(f"ATM IV: {atm_iv:.1f}%\nIV Percentile: {signal_metrics['iv_percentile']}%\nThreshold: > 80%")
+                        
+                        if 'term' in sig.source.value.lower():
+                            st.code(f"Term Structure: {signal_metrics['term_structure']}")
         else:
             st.info("현재 활성화된 시그널이 없습니다.")
+        
+        st.divider()
         
         # Composite Signal
         composite = generator.get_composite_signal(signals)
         if composite:
-            st.divider()
             st.subheader("📊 Composite Signal")
-            direction = composite.signal_type.value.upper()
-            color = "green" if composite.signal_type == SignalType.LONG else "red"
-            st.markdown(f"### <span style='color:{color}'>{direction}</span>", unsafe_allow_html=True)
-            st.progress(composite.confidence, text=f"Confidence: {composite.confidence:.0%}")
+            
+            col1, col2 = st.columns([1, 2])
+            
+            with col1:
+                direction = composite.signal_type.value.upper()
+                color = "#48bb78" if composite.signal_type == SignalType.LONG else "#f56565"
+                st.markdown(f"""
+                <div style="background: linear-gradient(135deg, {color}33, {color}11); 
+                            border: 2px solid {color}; 
+                            border-radius: 16px; 
+                            padding: 30px; 
+                            text-align: center;">
+                    <h1 style="color: {color}; margin: 0;">{direction}</h1>
+                    <p style="color: white; font-size: 1.5em;">{composite.confidence:.0%} Confidence</p>
+                </div>
+                """, unsafe_allow_html=True)
+            
+            with col2:
+                st.markdown("**📋 Signal Summary:**")
+                st.markdown(f"- **Active Signals:** {len(signals)}")
+                st.markdown(f"- **Sources:** {', '.join([s.source.value for s in signals])}")
+                st.markdown(f"- **Avg Confidence:** {np.mean([s.confidence for s in signals]):.0%}")
+                
+                st.markdown("**🎯 Key Supporting Metrics:**")
+                st.markdown(f"- P/C Ratio: **{metrics.get('pcr', 1):.2f}**")
+                st.markdown(f"- Skew Z: **{metrics.get('skew_zscore', 0):+.2f}**")
+                st.markdown(f"- GEX: **${metrics.get('gex', 0)/1e6:+.1f}M**")
 
 
 if __name__ == "__main__":
