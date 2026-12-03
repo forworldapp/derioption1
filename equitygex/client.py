@@ -49,17 +49,28 @@ def _get(path: str, key: str) -> dict:
         raise RuntimeError(f"HTTP {exc.code}: {body}") from exc
 
 
+HISTORY = "1M"  # daily rows for the previous-day change and the one-month line
+LEVELS_SOURCE = "oi"  # same basis as the daily greek exposure (open interest)
+
+
+def fetch_ticker(group: str, ticker: str, key: str) -> dict:
+    exposure = _get(f"/api/stock/{ticker}/greek-exposure?timeframe={HISTORY}", key)
+    strikes = _get(f"/api/stock/{ticker}/greek-exposure/strike", key)
+    optional = {}
+    for name, path in (("quote", f"/api/stock/{ticker}/stock-state"),
+                       ("levels", f"/api/stock/{ticker}/gex-levels?source={LEVELS_SOURCE}")):
+        try:
+            optional[name] = _get(path, key)
+        except RuntimeError:
+            optional[name] = None
+    return summarize_ticker(group, ticker, exposure, strikes, optional["quote"], optional["levels"])
+
+
 def fetch_board(key: str) -> list:
     rows = []
     for group, ticker in UNIVERSE:
         try:
-            exposure = _get(f"/api/stock/{ticker}/greek-exposure?timeframe=1D", key)
-            strikes = _get(f"/api/stock/{ticker}/greek-exposure/strike", key)
-            try:
-                quote = _get(f"/api/stock/{ticker}/stock-state", key)
-            except RuntimeError:
-                quote = None
-            rows.append(summarize_ticker(group, ticker, exposure, strikes, quote))
+            rows.append(fetch_ticker(group, ticker, key))
         except Exception as exc:
             rows.append(summarize_ticker(group, ticker, None, None, error=str(exc)))
     return rows

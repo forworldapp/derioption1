@@ -1,27 +1,96 @@
-"""GEX summary from Unusual Whales payloads, without calling the API."""
+"""GEX summary from Unusual Whales payloads, without calling the API.
 
-from equitygex.summary import gamma_flip, summarize_ticker, walls
+The payloads below are trimmed copies of live responses from 2026-12-03 (values unchanged).
+"""
+
+import pytest
+
+from equitygex import client
+from equitygex.summary import UNIVERSE, gamma_flip, gex_levels, summarize_ticker, walls
+
+IBIT_DAILY = {"ticker": "IBIT", "data": [
+    {"date": "2026-12-02", "call_charm": "-487997946.7101", "call_delta": "71503750.3746",
+     "call_gamma": "8771956.9145", "put_gamma": "-14211508.0686"},
+    {"date": "2026-12-03", "call_charm": "-492725561.6326", "call_delta": "56421355.7768",
+     "call_gamma": "6093018.0964", "put_gamma": "-15704689.9952"},
+]}
+IBIT_STRIKES = {"ticker": "IBIT", "data": [
+    {"date": "2026-12-03", "strike": "29", "call_gex": 14425.7659, "put_gex": -303990.3569},
+    {"date": "2026-12-03", "strike": "29.5", "call_gex": 677.7058, "put_gex": -118691.4444},
+    {"date": "2026-12-03", "strike": "30", "call_gex": 142064.425, "put_gex": -2006230.268},
+    {"date": "2026-12-03", "strike": "40", "call_gex": 470556.9416, "put_gex": -494076.6598},
+    {"date": "2026-12-03", "strike": "50", "call_gex": 279101.629, "put_gex": -21188.474},
+]}
+IBIT_LEVELS = {"ticker": "IBIT", "call_wall": "50", "date": "2026-12-03", "gamma_flip": "33.49",
+               "gamma_magnet": "30", "nearby_flips": ["33.49", "33.52", "34.48", "34.51", "35.49"],
+               "put_wall": "5", "source": "oi", "time": "2026-12-03T18:38:35.000000Z"}
+MSTR_LEVELS = {"ticker": "MSTR", "call_wall": "200", "date": "2026-12-03", "gamma_flip": "80.99",
+               "gamma_magnet": "70", "nearby_flips": ["80.99", "81.26"], "put_wall": None, "source": "oi",
+               "time": "2026-12-03T18:39:29.000000Z"}
 
 
-def test_net_gex_adds_signed_call_and_put():
-    exposure = {"data": [{"date": "2026-12-03T00:00:00Z", "call_gamma": "10", "put_gamma": "-4"}]}
-    strikes = {"data": [
-        {"strike": "50", "call_gex": "1", "put_gex": "-3"},
-        {"strike": "60", "call_gex": "6", "put_gex": "-1"},
-        {"strike": "70", "call_gex": "2", "put_gex": "-8"},
-    ]}
-    quote = {"data": {"close": "62.5"}}
-    row = summarize_ticker("ETF", "IBIT", exposure, strikes, quote)
-    assert row["net_gex"] == 6
+def test_universe_has_the_requested_tickers():
+    assert [t for _, t in UNIVERSE] == ["COIN", "MSTR", "BMNR", "HOOD", "IBIT", "ETHA", "BSOL"]
+
+
+def test_live_shaped_ibit_row():
+    row = summarize_ticker("ETF", "IBIT", IBIT_DAILY, IBIT_STRIKES, {"data": {"close": "29.395"}}, IBIT_LEVELS)
     assert row["as_of"] == "2026-12-03"
-    assert row["spot"] == 62.5
-    assert row["call_wall"] == 60
-    assert row["put_wall"] == 70
-    assert walls(row["strikes"]) == (60, 70)
-    # Cumulative: -2, then +3. The sign change sits between 50 and 60.
-    assert 50 < gamma_flip(row["strikes"]) < 60
+    assert row["net_gex"] == pytest.approx(6093018.0964 - 15704689.9952)
+    assert row["prev_net_gex"] == pytest.approx(8771956.9145 - 14211508.0686)
+    assert (row["call_wall"], row["put_wall"], row["flip"], row["magnet"]) == (50, 5, 33.49, 30)
+    assert row["levels_from"] == "UW" and row["nearby_flips"][:2] == [33.49, 33.52]
+    assert row["spot"] == 29.395 and row["above_flip"] is False
+    assert [s["strike"] for s in row["strikes"]] == [29, 29.5, 30, 40, 50]
 
 
-def test_no_sign_change_has_no_flip():
-    strikes = [{"strike": 10, "net_gex": 1}, {"strike": 12, "net_gex": 2}]
-    assert gamma_flip(strikes) is None
+def test_put_wall_can_be_missing():
+    lv = gex_levels(MSTR_LEVELS)
+    assert lv["put_wall"] is None and lv["call_wall"] == 200
+
+
+def test_levels_fall_back_to_the_strike_profile():
+    row = summarize_ticker("ETF", "IBIT", IBIT_DAILY, IBIT_STRIKES, None, None)
+    assert row["levels_from"] == "계산"
+    assert (row["call_wall"], row["put_wall"]) == walls(row["strikes"]) == (40, 30)
+    assert row["spot"] is None and row["above_flip"] is None
+
+
+def test_flip_fallback_interpolates_the_cumulative_sign_change():
+    strikes = [{"strike": 50, "net_gex": -2}, {"strike": 60, "net_gex": 5}]
+    assert 50 < gamma_flip(strikes) < 60
+    assert gamma_flip([{"strike": 10, "net_gex": 1}, {"strike": 12, "net_gex": 2}]) is None
+
+
+def test_fetch_board_keeps_other_rows_when_one_ticker_fails(monkeypatch):
+    calls = []
+
+    def fake_get(path, key):
+        calls.append(path)
+        ticker = path.split("/")[3]
+        if ticker == "BSOL":
+            raise RuntimeError("HTTP 404: not found")
+        if path.endswith("/stock-state") or "gex-levels" in path and ticker == "HOOD":
+            raise RuntimeError("HTTP 500: busy")  # optional calls may fail
+        if "gex-levels" in path:
+            return IBIT_LEVELS
+        return IBIT_STRIKES if path.endswith("/strike") else IBIT_DAILY
+
+    monkeypatch.setattr(client, "_get", fake_get)
+    rows = client.fetch_board("k")
+    by = {r["ticker"]: r for r in rows}
+    assert len(rows) == 7 and by["BSOL"]["error"].startswith("HTTP 404")
+    assert by["IBIT"]["levels_from"] == "UW" and by["HOOD"]["levels_from"] == "계산"
+    assert by["COIN"]["spot"] is None and not by["COIN"]["error"]
+    assert any("greek-exposure?timeframe=1M" in c for c in calls)
+    assert any("gex-levels?source=oi" in c for c in calls)
+
+
+def test_summary_frame_formats_without_crashing():
+    from equitygex.panel import summary_frame
+    good = summarize_ticker("ETF", "IBIT", IBIT_DAILY, IBIT_STRIKES, {"data": {"close": "29.395"}}, IBIT_LEVELS)
+    bad = summarize_ticker("ETF", "BSOL", None, None, error="HTTP 404")
+    frame = summary_frame([good, bad])
+    assert frame.loc[0, "순 GEX"] == "-9.61M" and frame.loc[0, "가격 위치"] == "플립 아래"
+    assert frame.loc[0, "전일 대비"] == "-4.17M"
+    assert frame.loc[1, "순 GEX"] == "—" and frame.loc[1, "오류"] == "HTTP 404"

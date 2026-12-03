@@ -1,4 +1,4 @@
-# Deribit Options Analysis System v0.5.0
+# Deribit Options Analysis System v0.6.0
 
 이어서 작업할 내용은 [docs/HANDOFF.md](docs/HANDOFF.md)만 보면 된다. 다음 작업은 Unusual Whales 키로 주식·ETF GEX 탭을 채우는 것이다.
 

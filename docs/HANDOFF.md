@@ -1,12 +1,14 @@
-# 작업 인계 v0.5.0
+# 작업 인계 v0.6.0
 
-이 문서만 읽고 이어서 작업한다. 채팅 기록은 필요 없다. 저장소는 `https://github.com/forworldapp/derioption1` 의 `master`다. 이 버전은 그 커밋에 백업되어 있다.
+이 문서만 읽고 이어서 작업한다. 채팅 기록은 필요 없다. 저장소는 `https://github.com/forworldapp/derioption1` 이다. v0.6.0은 브랜치 `feat/equitygex-complete`에 있고, 검수 뒤 `master`에 머지한다.
 
-## 지금 바로 할 일
+## 상태 (v0.6.0)
 
-Unusual Whales 접근 권한이 있는 쪽에서 `주식·ETF GEX` 탭에 실데이터를 채운다. 대상은 주식 MSTR, BMNR, HOOD와 ETF IBIT, ETHA, BSOL이다. 한 탭에 순 GEX, 콜 감마, 풋 감마, 콜월, 풋월, 감마 플립, 가격을 보여 준다.
+`주식·ETF GEX` 탭은 완성됐다. 남은 것은 Unusual Whales API 키 하나다. 키가 없으면 탭은 일곱 행 모두 `키 없음`만 보여 주고 숫자를 만들지 않는다.
 
-코드는 이미 붙어 있다. 없는 것은 API 키뿐이다. 키가 없으면 숫자를 만들지 않는다. 키 값을 채팅, 로그, 커밋에 남기지 않는다.
+- 대상: 주식 COIN, MSTR, BMNR, HOOD와 ETF IBIT, ETHA, BSOL (`equitygex/summary.py`의 `UNIVERSE`). v0.5.0에서 빠졌던 COIN을 넣었다.
+- 필드명은 2026-12-03에 일곱 종목의 실제 응답(Unusual Whales 커넥터, REST와 같은 데이터)으로 확인했다. 아래 "API와 계산"은 확인된 내용이다.
+- `stock-state`의 가격 키는 아직 실응답으로 확인하지 못했다. 공식 문서상 전 거래일의 open/close/high/low/volume을 준다. 키를 넣은 뒤 가격 칸이 `—`이면 `spot_price()`의 후보 키만 고친다.
 
 ## 키
 
@@ -20,50 +22,61 @@ UW_API_KEY=
 3. 읽기 함수는 `equitygex/client.py`의 `load_api_key()`다. 확인은 값의 길이만 출력한다.
 4. `.env`는 gitignore 대상이다. `.env.example`에는 이름만 있다.
 
-호출은 `https://api.unusualwhales.com`에 `Authorization: Bearer <key>`, `Accept: application/json`이다.
+호출은 `https://api.unusualwhales.com`에 `Authorization: Bearer <key>`, `Accept: application/json`이다. 키를 넣으면 캐시(30분)가 끝나는 대로 탭이 채워진다. 바로 보려면 대시보드를 다시 띄운다.
 
-## 이미 구현된 화면
+## 화면
 
 대시보드: `python -m streamlit run dashboard.py --server.port 8520 --server.headless true --server.address 127.0.0.1`
 
-`config.yaml`의 `EQUITY_GEX.enabled: true`일 때 마지막 탭 이름이 `주식·ETF GEX`다. `false`면 그 탭만 빠지고 데리빗 화면은 그대로다. 모듈 import가 실패하면 탭에 예외 문구만 나온다.
+`config.yaml`의 `EQUITY_GEX.enabled: true`일 때 마지막 탭이 `주식·ETF GEX`다. `false`면 그 탭만 빠지고 데리빗 화면은 그대로다. 모듈 import가 실패하면 탭에 예외 문구만 나온다.
 
 단독 화면: `python -m streamlit run equitygex/app.py --server.port 8522 --server.headless true --server.address 127.0.0.1`
 
-v0.5.0에서 키 없이 브라우저로 확인한 상태: 여섯 행이 모두 `키 없음`이다. 데리빗 공개 시세 탭과 스테이블 탭은 같이 떠 있었다.
+탭 구성 (`equitygex/panel.py`, 한 탭):
+
+1. 요약 표: 구분, 티커, 기준일, 가격, 순 GEX, 전일 대비, 콜 감마, 풋 감마, 감마 플립, 가격 위치(플립 위/아래), 콜월, 풋월, 자석, 레벨 출처(UW/계산), 오류.
+2. 순 GEX 막대: 양수 녹색, 음수 적색.
+3. 종목을 고르면: 지표 5개, 행사가별 콜·풋·순 GEX(가격 ±35%, 가격·플립·콜월·풋월·자석 세로선), 최근 1개월 일별 감마, 가격 근처의 다른 0 감마 지점.
 
 ## API와 계산
 
-종목 목록은 `equitygex/summary.py`의 `UNIVERSE`다. 순서는 위 여섯 개다.
+티커마다 아래를 호출한다 (`client.fetch_ticker`). 한 티커가 실패해도 나머지 행은 남기고, 오류 문자열은 그 행의 `오류` 칸에만 넣는다.
 
-티커마다 아래를 호출한다. 한 티커가 실패해도 나머지 행은 남긴다. 오류 문자열은 그 행의 `오류` 칸에만 넣는다.
+| 용도 | 경로 | 실패하면 |
+|---|---|---|
+| 일별 감마 (1개월) | `GET /api/stock/{ticker}/greek-exposure?timeframe=1M` | 그 행 오류 |
+| 행사가별 감마 | `GET /api/stock/{ticker}/greek-exposure/strike` | 그 행 오류 |
+| 레벨 | `GET /api/stock/{ticker}/gex-levels?source=oi` | 행사가 분포로 어림, 레벨 칸 `계산` |
+| 가격 | `GET /api/stock/{ticker}/stock-state` | 가격 `—` |
 
-| 용도 | 경로 |
-|---|---|
-| 하루 감마 | `GET /api/stock/{ticker}/greek-exposure?timeframe=1D` |
-| 행사가 감마 | `GET /api/stock/{ticker}/greek-exposure/strike` |
-| 가격, 실패해도 됨 | `GET /api/stock/{ticker}/stock-state` |
+확인된 응답 (2026-12-03):
 
-문서 예시 기준 필드:
+- 일별: `data[]`, 오래된 날부터. `date`, `call_gamma`, `put_gamma`는 문자열이고 풋 감마는 이미 음수다. 순 GEX = 둘의 합. 전일 대비 = 마지막 두 행의 순 GEX 차이.
+- 행사가: `data[]`에 `strike`(문자열), `call_gex`, `put_gex`(숫자). 1달러 행사가부터 깊은 외가격까지 다 온다. 화면은 가격 ±35%만 그린다.
+- 레벨: `call_wall`, `put_wall`, `gamma_flip`, `gamma_magnet`(문자열 또는 null), `nearby_flips`(최대 5개), `date`, `time`(UTC), `source`. 정의는 Unusual Whales 문서 그대로다: 콜월 = 가격 위에서 순 감마가 가장 큰 양수 행사가, 풋월 = 가격 아래에서 가장 큰 양수 행사가(없으면 null, MSTR·BMNR·ETHA가 그랬다), 자석 = 절댓값이 가장 큰 행사가, 플립 = 가격에서 가장 가까운 0 감마 지점. `source=oi`로 일별 감마와 같은 미결제 기준을 쓴다(기본값 `vol`은 장중 체결 방향 기준).
+- 단위: Unusual Whales가 주는 감마 노출 값을 백만 단위로만 줄여 보여 준다. 다른 환산은 하지 않는다.
 
-- 일별 `data[]`의 마지막 행: `date`, `call_gamma`, `put_gamma`. 풋 감마는 이미 음수다. 순 GEX = 둘의 합.
-- 행사가 `data[]`: `strike`, `call_gex`, `put_gex`. 코드는 `call_gamma` / `put_gamma`도 같은 값으로 받는다.
-- 콜월 = `call_gex`가 가장 큰 행사가. 풋월 = `put_gex`가 가장 작은 행사가.
-- 플립 = 낮은 행사가부터 `call_gex + put_gex`를 더해 부호가 바뀌는 구간을 선형으로 나눈 가격. 부호가 안 바뀌면 없음.
-- 가격 후보 키: `close`, `price`, `last`, `prev_close`, `mark`. `stock-state`의 실제 키가 다르면 `spot_price()`만 고친다.
-- 캐시 30분 (`equitygex/panel.py`의 `_cached_board`). Unusual Whales 일별 감마는 장 시작 때 한 번 갱신된다.
+2026-12-03 확인값 (미결제 기준, 18:39 UTC 계산):
 
-실응답을 받기 전에는 이 필드명을 확정된 것으로 적지 않는다. 키를 넣은 뒤 IBIT 하나만 호출해 `data`의 키를 확인하고, 다르면 `summarize_ticker()`와 `spot_price()`를 맞춘다. 그다음 여섯 종목을 모두 채운다. BSOL처럼 없는 티커는 404를 그 행에만 남긴다.
+| 티커 | 종가 | 순 GEX | 플립 | 콜월 | 풋월 |
+|---|---|---|---|---|---|
+| COIN | 97.22 | −0.13M | 100.49 | 101 | 5 |
+| MSTR | 69.85 | −0.40M | 80.99 | 200 | 없음 |
+| BMNR | 13.36 | +0.99M | 13.39 | 20 | 없음 |
+| HOOD | 72.30 | +0.16M | 70.93 | 76 | 72 |
+| IBIT | 29.40 | −9.61M | 33.49 | 50 | 5 |
+| ETHA | 35.77 | −0.50M | 37.48 | 38 | 없음 |
+| BSOL | 9.36 | +0.13M | 10.33 | 11 | 8 |
 
-화면 검증: `http://127.0.0.1:8520`에서 `주식·ETF GEX`를 열고, 여섯 행에 기준일·순 GEX·콜월·풋월이 나오는지, 순 GEX 막대가 양수는 녹색·음수는 적색인지 본다. 키를 화면에 찍지 않는다.
+키를 넣은 뒤 탭의 숫자가 이 표와 같은 자릿수인지 한 번 대조한다(날짜가 다르면 값은 달라진다).
 
 테스트: `python -m pytest tests/test_equitygex.py tests/test_flow_scan.py tests/test_gex_levels.py tests/test_stablepeg.py`
 
-`tests/test_equitygex.py`는 네트워크를 쓰지 않는다. 실응답으로 계산을 바꿀 때만 그 테스트를 같이 고친다.
+`tests/test_equitygex.py`는 네트워크를 쓰지 않는다. 고정 데이터는 2026-12-03 실응답을 줄여 옮긴 것이다(값은 그대로).
 
 ## 같이 들어 있는 이전 작업
 
-이것들은 v0.5.0에 포함되어 있다. 주식 GEX를 붙이면서 되돌리지 않는다.
+이것들은 v0.5.0부터 포함되어 있다. 주식 GEX를 붙이면서 되돌리지 않는다.
 
 ### 데리빗 대시보드
 
