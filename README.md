@@ -1,6 +1,6 @@
 # Deribit Options Analysis System v0.6.1
 
-이어서 작업할 내용은 [docs/HANDOFF.md](docs/HANDOFF.md)만 보면 된다. 다음 작업은 Unusual Whales 키로 주식·ETF GEX 탭을 채우는 것이다.
+이어서 작업할 내용은 [docs/HANDOFF.md](docs/HANDOFF.md)만 보면 된다. 주식·ETF GEX 탭은 완성됐고, 대시보드가 스스로 갱신하려면 Unusual Whales API 키가 필요하다(없으면 Claude가 받아 둔 스냅샷을 보여 준다).
 
 **Deribit API를 활용한 BTC/ETH 옵션 시장 분석 및 방향성 예측 시스템**
 
@@ -40,6 +40,8 @@ streamlit run dashboard.py --server.port 8520
 ```
 derioption1/
 ├── core/           # 핵심 분석 모듈 (IV, Skew, GEX, MaxPain)
+├── equitygex/      # 코인 관련 주식·ETF GEX (Unusual Whales)
+├── stablepeg/      # 스테이블코인 괴리·담보
 ├── signals/        # 시그널 엔진
 ├── trading/        # 트레이딩 모듈 (Optional)
 ├── alerts/         # 알림 시스템
@@ -59,6 +61,7 @@ derioption1/
 | Open Interest | OI 분포 + Max Pain |
 | Signals | Signal History |
 | Trading | Position + Orders |
+| 주식·ETF GEX | COIN, MSTR, BMNR, HOOD, IBIT, ETHA, BSOL: 감마 상태, 순 GEX($/1%), 다음 만기 비중과 만기 뒤 상태, 플립·콜월·풋월(거리) |
 
 ## 📄 License
 
