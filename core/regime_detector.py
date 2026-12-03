@@ -173,11 +173,13 @@ class RegimeDetector:
         components['pcr'] = pcr_signal
         
         # 4. Term Structure
-        term = metrics.get('term_structure', 'contango')
+        term = metrics.get('term_structure') or ''
         if term == 'backwardation':
             term_signal = -30  # 단기 불안
+        elif term == 'contango':
+            term_signal = 10
         else:
-            term_signal = 10   # 정상
+            term_signal = 0
         components['term'] = term_signal
         
         # 5. Risk Reversal

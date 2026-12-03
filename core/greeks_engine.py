@@ -234,8 +234,7 @@ class GreeksEngine:
             
             prev_strike = strike
         
-        # 못 찾으면 중간값
-        return strikes[len(strikes) // 2]
+        return 0.0
     
     def _determine_regime(self, gex: float) -> GEXRegime:
         """GEX 값으로 시장 국면 판정"""
@@ -288,6 +287,91 @@ class GreeksEngine:
             result['confidence'] = min(0.8, 0.5 + metrics.gex / self.SIGNIFICANT_GEX_THRESHOLD * 0.3)
         
         return result
+
+
+def _gap_pct(level: float, spot: float) -> Optional[float]:
+    if not level or not spot:
+        return None
+    return (level - spot) / spot * 100
+
+
+def _top_strikes(book: Dict[float, float], count: int = 2) -> List[Tuple[float, float]]:
+    return sorted(book.items(), key=lambda item: item[1], reverse=True)[:count]
+
+
+def summarize_gex(options: List[OptionTicker], spot: float, index_price: float = 0.0) -> dict:
+    """Walls, gamma flip, and the strikes that dominate this expiry.
+
+    The flip is where cumulative GEX, added from the lowest strike upward,
+    changes sign. Spot above that level is the positive-gamma side of this
+    estimate. Call and put walls are the strikes with the most open interest.
+    """
+    ref = index_price or spot
+    engine = GreeksEngine(spot or ref)
+    metrics = engine.calculate_gex(options)
+    call_oi: Dict[float, float] = {}
+    put_oi: Dict[float, float] = {}
+    for opt in options:
+        if opt.open_interest <= 0:
+            continue
+        book = call_oi if opt.option_type.upper() == "C" else put_oi
+        book[opt.strike] = book.get(opt.strike, 0.0) + opt.open_interest
+    calls = _top_strikes(call_oi)
+    puts = _top_strikes(put_oi)
+    positive = sum(value for value in metrics.gex_by_strike.values() if value > 0)
+    negative = sum(value for value in metrics.gex_by_strike.values() if value < 0)
+    ranked = sorted(metrics.gex_by_strike.items(), key=lambda item: item[1])
+    neg = ranked[0] if ranked and ranked[0][1] < 0 else (0.0, 0.0)
+    pos = ranked[-1] if ranked and ranked[-1][1] > 0 else (0.0, 0.0)
+    crosses = []
+    strikes = sorted(metrics.gex_by_strike)
+    for left, right in zip(strikes, strikes[1:]):
+        left_gex = metrics.gex_by_strike[left]
+        right_gex = metrics.gex_by_strike[right]
+        if left_gex == 0 or left_gex * right_gex < 0:
+            span = abs(left_gex) + abs(right_gex)
+            ratio = abs(left_gex) / span if span else 0.0
+            crosses.append(left + ratio * (right - left))
+    local_flip = min(crosses, key=lambda level: abs(level - ref)) if crosses and ref else 0.0
+    if ref and metrics.zero_gamma_level:
+        if ref > metrics.zero_gamma_level * 1.001:
+            flip_side = "위"
+        elif ref < metrics.zero_gamma_level * 0.999:
+            flip_side = "아래"
+        else:
+            flip_side = "근처"
+    else:
+        flip_side = ""
+    return {
+        "gex": metrics.gex,
+        "dex": metrics.dex,
+        "positive_gex": positive,
+        "negative_gex": negative,
+        "regime": metrics.regime.value,
+        "flip": metrics.zero_gamma_level,
+        "flip_gap_pct": _gap_pct(metrics.zero_gamma_level, ref),
+        "flip_side": flip_side,
+        "local_flip": local_flip,
+        "local_flip_gap_pct": _gap_pct(local_flip, ref),
+        "call_wall": calls[0][0] if calls else 0.0,
+        "call_wall_oi": calls[0][1] if calls else 0.0,
+        "call_wall_gap_pct": _gap_pct(calls[0][0], ref) if calls else None,
+        "call_wall_2": calls[1][0] if len(calls) > 1 else 0.0,
+        "call_wall_2_oi": calls[1][1] if len(calls) > 1 else 0.0,
+        "put_wall": puts[0][0] if puts else 0.0,
+        "put_wall_oi": puts[0][1] if puts else 0.0,
+        "put_wall_gap_pct": _gap_pct(puts[0][0], ref) if puts else None,
+        "put_wall_2": puts[1][0] if len(puts) > 1 else 0.0,
+        "put_wall_2_oi": puts[1][1] if len(puts) > 1 else 0.0,
+        "max_pos_strike": pos[0],
+        "max_pos_gex": pos[1],
+        "max_neg_strike": neg[0],
+        "max_neg_gex": neg[1],
+        "gex_by_strike": metrics.gex_by_strike,
+        "call_oi": call_oi,
+        "put_oi": put_oi,
+        "spot": ref,
+    }
 
 
 # === Test ===

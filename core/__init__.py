@@ -1,6 +1,6 @@
 """
 Deribit Options Analysis System - Core Module
-Version: 2.0.0
+Version: 0.5.0
 
 핵심 분석 모듈 패키지.
 """
@@ -52,7 +52,7 @@ from .history_db import (
     SignalSnapshot,
 )
 
-__version__ = "2.0.0"
+__version__ = "0.5.0"
 __all__ = [
     # Base
     "BaseExchangeConnector",

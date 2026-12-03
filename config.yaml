@@ -1,12 +1,12 @@
 # =============================================================================
 # Deribit Options Analysis System - Configuration
-# Version: 2.0.0
+# Version: 0.5.0
 # =============================================================================
 
 # === API Settings ===
 DERIBIT:
   # Environment: 'test' or 'production'
-  environment: "test"
+  environment: "production"
   
   # API Endpoints
   endpoints:
@@ -141,6 +141,14 @@ LOGGING:
       path: "logs/app.log"
       max_size_mb: 10
       backup_count: 5
+
+# === Stablecoin peg (separate program, mounted only when enabled) ===
+STABLEPEG:
+  enabled: true
+
+# === Unusual Whales equity/ETF GEX (separate program, mounted only when enabled) ===
+EQUITY_GEX:
+  enabled: true
 
 # === Health Check ===
 HEALTH:

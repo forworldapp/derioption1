@@ -152,9 +152,9 @@ class DeribitConnector(BaseExchangeConnector):
                 )
                 self._session = aiohttp.ClientSession(timeout=timeout)
             
-            # 연결 테스트 (public endpoint)
+            # public/get_time 의 result 는 서버 시각(ms) 정수다.
             result = await self._call("public/get_time")
-            server_time = result.get("server_time", 0)
+            server_time = result if isinstance(result, (int, float)) else result.get("server_time", 0)
             
             logger.info(f"Connected to Deribit (server_time: {server_time})")
             return True
@@ -271,9 +271,15 @@ class DeribitConnector(BaseExchangeConnector):
                 # 에러 체크
                 if "error" in data:
                     error = data["error"]
+                    detail = error.get("data")
+                    message = error.get("message", "Unknown error")
+                    if detail:
+                        message = f"{method}: {message} ({detail})"
+                    else:
+                        message = f"{method}: {message}"
                     raise DeribitAPIError(
                         error.get("code", -1),
-                        error.get("message", "Unknown error")
+                        message
                     )
                 
                 return data.get("result", {})

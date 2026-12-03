@@ -6,8 +6,8 @@ Version: 2.0.0
 옵션 시장 지표를 종합하여 방향성 시그널 제공.
 
 Signal Rules:
-1. SKEW_EXTREME_FEAR: Skew Z < -2.0 → 역발상 롱
-2. SKEW_EXTREME_GREED: Skew Z > 2.0 → 역발상 숏  
+1. SKEW_EXTREME_FEAR: Skew Z > 2.0 (풋 IV 우위) → 역발상 롱
+2. SKEW_EXTREME_GREED: Skew Z < -2.0 (콜 IV 우위) → 역발상 숏  
 3. GEX_FLIP_NEGATIVE: GEX → 음수 전환 → 변동성 확대
 4. GEX_FLIP_POSITIVE: GEX → 양수 전환 → 변동성 축소
 5. PCR_EXTREME_HIGH: PCR > 1.5 → 과매도 반등
@@ -150,7 +150,7 @@ class SignalGenerator:
             # 1. Skew Extreme Fear
             SignalRule(
                 source=SignalSource.SKEW_EXTREME_FEAR,
-                condition=lambda m: m.get('skew_zscore', 0) < -cfg['skew_extreme_threshold'],
+                condition=lambda m: m.get('skew_zscore', 0) > cfg['skew_extreme_threshold'],
                 signal_type=SignalType.LONG,
                 confidence=0.7,
                 reason_template="Extreme fear (Skew Z-Score: {skew_zscore:.2f})",
@@ -161,7 +161,7 @@ class SignalGenerator:
             # 2. Skew Extreme Greed
             SignalRule(
                 source=SignalSource.SKEW_EXTREME_GREED,
-                condition=lambda m: m.get('skew_zscore', 0) > cfg['skew_extreme_threshold'],
+                condition=lambda m: m.get('skew_zscore', 0) < -cfg['skew_extreme_threshold'],
                 signal_type=SignalType.SHORT,
                 confidence=0.7,
                 reason_template="Extreme greed (Skew Z-Score: {skew_zscore:.2f})",

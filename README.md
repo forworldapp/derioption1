@@ -1,4 +1,6 @@
-# Deribit Options Analysis System v2.0
+# Deribit Options Analysis System v0.5.0
+
+이어서 작업할 내용은 [docs/HANDOFF.md](docs/HANDOFF.md)만 보면 된다. 다음 작업은 Unusual Whales 키로 주식·ETF GEX 탭을 채우는 것이다.
 
 **Deribit API를 활용한 BTC/ETH 옵션 시장 분석 및 방향성 예측 시스템**
 
@@ -13,7 +15,7 @@
 ## 📋 Requirements
 
 - Python 3.10+
-- Deribit API Key (Test/Production)
+- 대시보드 시세는 Deribit 공개 API만 사용한다. 키는 주문 스크립트와 Unusual Whales GEX에만 필요하다.
 
 ## 🚀 Quick Start
 

@@ -92,12 +92,13 @@ class MaxPainCalculator:
         self._put_oi = {}
         self._strikes = []
     
-    def calculate(self, options: List[OptionTicker] = None) -> MaxPainResult:
+    def calculate(self, options: List[OptionTicker] = None, inverse: bool = False) -> MaxPainResult:
         """
         Max Pain 계산
         
         Args:
             options: 옵션 시세 리스트 (None이면 생성자에서 전달받은 것 사용)
+            inverse: True면 데리빗 통화옵션 페이오프 max(S-K, 0) / S (코인 단위)
             
         Returns:
             MaxPainResult with all metrics
@@ -118,18 +119,24 @@ class MaxPainCalculator:
         pain_by_strike = {}
         
         for test_price in self._strikes:
+            if inverse and test_price <= 0:
+                continue
             total_pain = 0.0
             
             # 콜 옵션 손실 (가격 상승 시 콜 매수자 이익 = 매도자 손실)
             for strike, oi in self._call_oi.items():
                 if test_price > strike:
                     intrinsic = test_price - strike
+                    if inverse:
+                        intrinsic = intrinsic / test_price
                     total_pain += intrinsic * oi
             
             # 풋 옵션 손실 (가격 하락 시 풋 매수자 이익 = 매도자 손실)
             for strike, oi in self._put_oi.items():
                 if test_price < strike:
                     intrinsic = strike - test_price
+                    if inverse:
+                        intrinsic = intrinsic / test_price
                     total_pain += intrinsic * oi
             
             pain_by_strike[test_price] = total_pain

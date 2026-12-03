@@ -198,6 +198,48 @@ class HistoryDB:
                     created_at DATETIME DEFAULT CURRENT_TIMESTAMP
                 )
             """)
+
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS contract_snapshot (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp DATETIME NOT NULL,
+                    underlying TEXT NOT NULL,
+                    instrument TEXT NOT NULL,
+                    expiry TEXT,
+                    strike REAL,
+                    option_type TEXT,
+                    open_interest REAL,
+                    volume_24h REAL,
+                    mark_price REAL,
+                    index_price REAL
+                )
+            """)
+            cursor.execute("""
+                CREATE INDEX IF NOT EXISTS idx_contract_underlying_ts
+                ON contract_snapshot(underlying, timestamp)
+            """)
+            cursor.execute("""
+                CREATE TABLE IF NOT EXISTS flow_ledger (
+                    instrument TEXT PRIMARY KEY,
+                    underlying TEXT NOT NULL,
+                    expiry TEXT,
+                    strike REAL,
+                    option_type TEXT,
+                    first_seen DATETIME NOT NULL,
+                    last_seen DATETIME NOT NULL,
+                    oi_at_scan REAL,
+                    volume_at_scan REAL,
+                    premium_usd REAL,
+                    side TEXT,
+                    score REAL,
+                    status TEXT NOT NULL,
+                    oi_latest REAL,
+                    checked_at DATETIME,
+                    index_at_scan REAL,
+                    breakeven REAL,
+                    note TEXT
+                )
+            """)
             
             logger.info(f"Database initialized: {self.db_path}")
     
@@ -288,19 +330,27 @@ class HistoryDB:
     def get_skew_values_for_zscore(
         self,
         underlying: str,
-        days: int = 30
+        days: int = 30,
+        expiry: str = None
     ) -> List[float]:
-        """Z-Score 계산용 스큐 값 리스트"""
+        """Z-Score 계산용 스큐 값 리스트. expiry가 있으면 그 만기만 사용."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
             
             cutoff = datetime.now() - timedelta(days=days)
             
-            cursor.execute("""
-                SELECT skew_25d FROM skew_history
-                WHERE underlying = ? AND timestamp > ? AND skew_25d IS NOT NULL
-                ORDER BY timestamp DESC
-            """, (underlying, cutoff.isoformat()))
+            if expiry:
+                cursor.execute("""
+                    SELECT skew_25d FROM skew_history
+                    WHERE underlying = ? AND expiry = ? AND timestamp > ? AND skew_25d IS NOT NULL
+                    ORDER BY timestamp DESC
+                """, (underlying, expiry, cutoff.isoformat()))
+            else:
+                cursor.execute("""
+                    SELECT skew_25d FROM skew_history
+                    WHERE underlying = ? AND timestamp > ? AND skew_25d IS NOT NULL
+                    ORDER BY timestamp DESC
+                """, (underlying, cutoff.isoformat()))
             
             rows = cursor.fetchall()
             return [row['skew_25d'] for row in rows]
@@ -359,6 +409,162 @@ class HistoryDB:
             rows = cursor.fetchall()
             return [dict(row) for row in rows]
     
+    # === Contract open interest and flow ledger ===
+
+    def save_contract_snapshot(self, underlying: str, rows: List[Dict], now: datetime = None, min_minutes: int = 15) -> bool:
+        """계약별 미결제를 남긴다. min_minutes 안이면 건너뛴다."""
+        now = now or datetime.now()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            latest = cursor.execute(
+                "SELECT MAX(timestamp) AS ts FROM contract_snapshot WHERE underlying = ?",
+                (underlying,),
+            ).fetchone()["ts"]
+            if latest:
+                last = datetime.fromisoformat(latest)
+                if now - last < timedelta(minutes=min_minutes):
+                    return False
+            cursor.executemany(
+                """
+                INSERT INTO contract_snapshot (
+                    timestamp, underlying, instrument, expiry, strike, option_type,
+                    open_interest, volume_24h, mark_price, index_price
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                [
+                    (
+                        now.isoformat(),
+                        underlying,
+                        row["instrument"],
+                        row.get("expiry"),
+                        row.get("strike"),
+                        row.get("option_type"),
+                        row.get("open_interest") or 0,
+                        row.get("volume") or 0,
+                        row.get("mark_price") or 0,
+                        row.get("index_price") or 0,
+                    )
+                    for row in rows
+                ],
+            )
+            cutoff = (now - timedelta(days=14)).isoformat()
+            cursor.execute("DELETE FROM contract_snapshot WHERE timestamp < ?", (cutoff,))
+            return True
+
+    def open_interest_before(self, underlying: str, before: datetime) -> Optional[Dict]:
+        """before 이전의 가장 최근 스냅샷. 없으면 None."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            found = cursor.execute(
+                """
+                SELECT MAX(timestamp) AS ts FROM contract_snapshot
+                WHERE underlying = ? AND timestamp <= ?
+                """,
+                (underlying, before.isoformat()),
+            ).fetchone()["ts"]
+            if not found:
+                return None
+            saved = cursor.execute(
+                """
+                SELECT instrument, open_interest FROM contract_snapshot
+                WHERE underlying = ? AND timestamp = ?
+                """,
+                (underlying, found),
+            ).fetchall()
+            return {
+                "timestamp": found,
+                "oi": {row["instrument"]: row["open_interest"] for row in saved},
+            }
+
+    def upsert_flow(self, row: Dict, now: datetime = None, reopen_after_hours: int = 36) -> Dict:
+        """1차 후보를 장부에 남기고, 시간이 지난 뒤 미결제 변화로 상태를 갱신한다."""
+        now = now or datetime.now()
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            existing = cursor.execute(
+                "SELECT * FROM flow_ledger WHERE instrument = ?",
+                (row["instrument"],),
+            ).fetchone()
+            reopen = False
+            if existing and existing["status"] in ("confirmed", "dropped"):
+                last = datetime.fromisoformat(existing["last_seen"])
+                reopen = now - last > timedelta(hours=reopen_after_hours)
+            if existing is None or reopen:
+                status = row.get("ledger_status") or "pending"
+                cursor.execute(
+                    """
+                    INSERT INTO flow_ledger (
+                        instrument, underlying, expiry, strike, option_type,
+                        first_seen, last_seen, oi_at_scan, volume_at_scan, premium_usd,
+                        side, score, status, oi_latest, checked_at, index_at_scan, breakeven, note
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(instrument) DO UPDATE SET
+                        underlying=excluded.underlying,
+                        expiry=excluded.expiry,
+                        strike=excluded.strike,
+                        option_type=excluded.option_type,
+                        first_seen=excluded.first_seen,
+                        last_seen=excluded.last_seen,
+                        oi_at_scan=excluded.oi_at_scan,
+                        volume_at_scan=excluded.volume_at_scan,
+                        premium_usd=excluded.premium_usd,
+                        side=excluded.side,
+                        score=excluded.score,
+                        status=excluded.status,
+                        oi_latest=excluded.oi_latest,
+                        checked_at=excluded.checked_at,
+                        index_at_scan=excluded.index_at_scan,
+                        breakeven=excluded.breakeven,
+                        note=excluded.note
+                    """,
+                    (
+                        row["instrument"], row["underlying"], row.get("expiry"), row.get("strike"),
+                        row.get("option_type"),
+                        (row.get("first_seen_at") or now).isoformat(),
+                        now.isoformat(),
+                        row.get("oi_baseline"), row.get("volume"), row.get("premium_usd"),
+                        row.get("side"), row.get("score"), status,
+                        row.get("open_interest"),
+                        now.isoformat() if status != "pending" else None,
+                        row.get("index_price"), row.get("breakeven"),
+                        row.get("ledger_note") or row.get("note"),
+                    ),
+                )
+            else:
+                status = row.get("ledger_status") or existing["status"]
+                note = row.get("ledger_note") if row.get("ledger_note") is not None else existing["note"]
+                cursor.execute(
+                    """
+                    UPDATE flow_ledger SET
+                        last_seen=?, premium_usd=?, side=?, score=?, status=?,
+                        oi_latest=?, checked_at=?, breakeven=?, note=?
+                    WHERE instrument=?
+                    """,
+                    (
+                        now.isoformat(), row.get("premium_usd"), row.get("side"), row.get("score"),
+                        status, row.get("open_interest"), now.isoformat() if status != "pending" else None,
+                        row.get("breakeven"), note, row["instrument"],
+                    ),
+                )
+            saved = cursor.execute(
+                "SELECT * FROM flow_ledger WHERE instrument = ?",
+                (row["instrument"],),
+            ).fetchone()
+            return dict(saved)
+
+    def list_flows(self, underlying: str) -> List[Dict]:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            rows = cursor.execute(
+                """
+                SELECT * FROM flow_ledger WHERE underlying = ?
+                ORDER BY CASE status WHEN 'confirmed' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END,
+                         score DESC
+                """,
+                (underlying,),
+            ).fetchall()
+            return [dict(row) for row in rows]
+
     # === Maintenance ===
     
     def cleanup_old_data(self, retention_days: int = 30):

@@ -101,6 +101,8 @@ class OptionTicker:
     volume_24h: float = 0.0
     open_interest: float = 0.0
     timestamp: int = 0
+    expiry: str = ""
+    forward: float = 0.0
     
     @property
     def mid_price(self) -> float:

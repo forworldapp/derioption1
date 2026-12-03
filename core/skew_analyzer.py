@@ -254,8 +254,8 @@ class SkewAnalyzer:
         
         # 역발상 모드 (기본)
         if mode == 'contrarian':
-            if zscore < -self.zscore_threshold:
-                # 극단적 공포 → 롱
+            if zscore > self.zscore_threshold:
+                # 극단적 풋 프리미엄 → 역발상 롱
                 return SkewSignal(
                     underlying=skew_data.underlying,
                     signal_type=SignalType.LONG,
@@ -265,8 +265,8 @@ class SkewAnalyzer:
                     reason=f"Extreme fear (Z-Score: {zscore:.2f}), contrarian long opportunity",
                     suggested_action="Consider long position, buy calls or sell puts"
                 )
-            elif zscore > self.zscore_threshold:
-                # 극단적 탐욕 → 숏
+            elif zscore < -self.zscore_threshold:
+                # 극단적 콜 프리미엄 → 역발상 숏
                 return SkewSignal(
                     underlying=skew_data.underlying,
                     signal_type=SignalType.SHORT,
@@ -279,7 +279,7 @@ class SkewAnalyzer:
         
         # 추세추종 모드
         else:
-            if zscore < -self.zscore_threshold:
+            if zscore > self.zscore_threshold:
                 return SkewSignal(
                     underlying=skew_data.underlying,
                     signal_type=SignalType.SHORT,
@@ -289,7 +289,7 @@ class SkewAnalyzer:
                     reason=f"Fear trend (Z-Score: {zscore:.2f})",
                     suggested_action="Follow fear trend, consider short"
                 )
-            elif zscore > self.zscore_threshold:
+            elif zscore < -self.zscore_threshold:
                 return SkewSignal(
                     underlying=skew_data.underlying,
                     signal_type=SignalType.LONG,
@@ -342,13 +342,14 @@ class SkewAnalyzer:
     
     def _determine_sentiment(self, zscore: float) -> MarketSentiment:
         """Z-Score로 심리 판정"""
-        if zscore < -2.5:
+        # skew = put IV - call IV. Positive z-score is elevated put premium.
+        if zscore > 2.5:
             return MarketSentiment.EXTREME_FEAR
-        elif zscore < -1:
-            return MarketSentiment.FEAR
-        elif zscore > 2.5:
-            return MarketSentiment.EXTREME_GREED
         elif zscore > 1:
+            return MarketSentiment.FEAR
+        elif zscore < -2.5:
+            return MarketSentiment.EXTREME_GREED
+        elif zscore < -1:
             return MarketSentiment.GREED
         else:
             return MarketSentiment.NEUTRAL
