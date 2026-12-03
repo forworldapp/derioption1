@@ -94,3 +94,57 @@ def test_summary_frame_formats_without_crashing():
     assert frame.loc[0, "순 GEX"] == "-9.61M" and frame.loc[0, "가격 위치"] == "플립 아래"
     assert frame.loc[0, "전일 대비"] == "-4.17M"
     assert frame.loc[1, "순 GEX"] == "—" and frame.loc[1, "오류"] == "HTTP 404"
+
+
+def _snap(tmp_path, fetched="2026-12-03T18:40:00Z"):
+    import json
+    p = tmp_path / "equitygex_snapshot.json"
+    p.write_text(json.dumps({"fetched_at": fetched, "source": "test", "tickers": {
+        "IBIT": {"group": "ETF", "exposure": IBIT_DAILY["data"], "levels": IBIT_LEVELS, "close": 29.395,
+                 "close_date": "2026-12-03"},
+        "MSTR": {"group": "주식", "exposure": IBIT_DAILY["data"], "levels": MSTR_LEVELS}}}), encoding="utf-8")
+    return p
+
+
+def test_snapshot_board_has_every_ticker_in_order(tmp_path):
+    from datetime import datetime, timezone
+    from equitygex import snapshot
+    snap = snapshot.load(_snap(tmp_path))
+    rows = snapshot.board(snap)
+    assert [r["ticker"] for r in rows] == [t for _, t in UNIVERSE]
+    by = {r["ticker"]: r for r in rows}
+    assert by["IBIT"]["net_gex"] == pytest.approx(6093018.0964 - 15704689.9952) and by["IBIT"]["spot"] == 29.395
+    assert by["IBIT"]["levels_from"] == "UW" and by["IBIT"]["strikes"] == []
+    assert by["MSTR"]["spot"] is None and by["MSTR"]["put_wall"] is None
+    assert by["COIN"]["error"] == "스냅샷에 없음"
+    assert snapshot.age_hours(snap, datetime(2026, 12, 4, 18, 40, tzinfo=timezone.utc)) == pytest.approx(24)
+
+
+def test_snapshot_missing_or_broken_is_none(tmp_path):
+    from equitygex import snapshot
+    assert snapshot.load(tmp_path / "none.json") is None
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json", encoding="utf-8")
+    assert snapshot.load(bad) is None
+
+
+def test_tab_uses_the_snapshot_only_without_a_key(tmp_path):
+    from streamlit.testing.v1 import AppTest
+    path = _snap(tmp_path, "2026-11-01T00:00:00Z")  # stale: shows a warning
+    script = f'''
+import sys; sys.path.insert(0, ".")
+from pathlib import Path
+import equitygex.panel as panel
+from equitygex import snapshot
+panel.load_api_key = lambda: ""
+snapshot.SNAPSHOT_PATH = Path(r"{path}")
+_load = snapshot.load
+snapshot.load = lambda path=None: _load(snapshot.SNAPSHOT_PATH)
+panel.render_equity_gex()
+'''
+    at = AppTest.from_string(script, default_timeout=60).run()
+    assert not at.exception
+    assert any("스냅샷 모드" in w.value for w in at.warning)
+    frame = at.dataframe[0].value
+    assert list(frame["티커"]) == [t for _, t in UNIVERSE]
+    assert frame.set_index("티커").loc["IBIT", "순 GEX"] == "-9.61M"

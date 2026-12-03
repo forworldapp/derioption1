@@ -4,7 +4,7 @@
 
 ## 상태 (v0.6.0)
 
-`주식·ETF GEX` 탭은 완성됐다. 남은 것은 Unusual Whales API 키 하나다. 키가 없으면 탭은 일곱 행 모두 `키 없음`만 보여 주고 숫자를 만들지 않는다.
+`주식·ETF GEX` 탭은 완성됐다. 대시보드가 스스로 갱신하려면 Unusual Whales API 키가 필요하다. 키가 없으면 Claude가 받아 둔 스냅샷 파일을 보여 주고(아래 '스냅샷 모드'), 그것도 없으면 일곱 행 모두 `키 없음`만 보여 주며 숫자를 만들지 않는다.
 
 - 대상: 주식 COIN, MSTR, BMNR, HOOD와 ETF IBIT, ETHA, BSOL (`equitygex/summary.py`의 `UNIVERSE`). v0.5.0에서 빠졌던 COIN을 넣었다.
 - 필드명은 2026-12-03에 일곱 종목의 실제 응답(Unusual Whales 커넥터, REST와 같은 데이터)으로 확인했다. 아래 "API와 계산"은 확인된 내용이다.
@@ -23,6 +23,22 @@ UW_API_KEY=
 4. `.env`는 gitignore 대상이다. `.env.example`에는 이름만 있다.
 
 호출은 `https://api.unusualwhales.com`에 `Authorization: Bearer <key>`, `Accept: application/json`이다. 키를 넣으면 캐시(30분)가 끝나는 대로 탭이 채워진다. 바로 보려면 대시보드를 다시 띄운다.
+
+## 스냅샷 모드 (키가 없을 때)
+
+키가 없으면 탭은 `data/equitygex_snapshot.json`을 읽는다 (`equitygex/snapshot.py`). 키가 있으면 이 파일은 쓰지 않는다.
+
+- 이 파일은 Claude가 Unusual Whales 커넥터로 받아 쓴다. 사용자가 "GEX 갱신해"라고 하면 갱신한다. 대시보드는 읽기만 하고 스스로 갱신하지 않는다.
+- 내용: 종목마다 일별 감마 두 날(전일 대비용), gex-levels 응답(`source=oi`), 받은 시각의 가격. 행사가별 분포는 옮기지 않으므로 스냅샷 모드에는 행사가 그래프가 없다(손으로 옮기다 틀릴 위험).
+- 화면 위에 받은 시각을 표시하고, 30시간이 넘으면 경고로 바뀐다.
+- gitignore 대상이다(Unusual Whales 데이터를 저장소에 올리지 않는다). 대시보드를 띄우는 체크아웃의 `data/`에 있어야 한다. 머지 뒤에는 `C:/Users/camel/derioption1/data/equitygex_snapshot.json`.
+- 들어 있는 값 확인: `python -m equitygex.snapshot`
+
+갱신 절차 (Claude):
+
+1. 커넥터로 일곱 종목마다 `get_greek_exposure_by_ticker`(timeframe `2D`), `get_gex_levels`(source `oi`), `get_ticker_ohlc_latest_or_date`(limit 1)를 부른다.
+2. 응답 값을 바꾸지 않고 위 형식으로 파일에 쓴다. `fetched_at`은 받은 시각(UTC)이다.
+3. `python -m equitygex.snapshot` 출력의 순 GEX·플립·벽이 응답과 같은지 대조한다.
 
 ## 화면
 

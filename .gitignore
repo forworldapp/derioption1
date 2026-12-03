@@ -39,3 +39,6 @@ build/
 
 # Jupyter
 .ipynb_checkpoints/
+
+# Unusual Whales snapshot written by Claude (not redistributed)
+data/equitygex_snapshot.json

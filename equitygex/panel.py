@@ -5,6 +5,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 from equitygex.client import fetch_board, load_api_key
+from equitygex import snapshot
 from equitygex.summary import UNIVERSE
 
 STRIKE_RANGE = 0.35  # strike profile shows strikes within +-35% of the price
@@ -118,20 +119,34 @@ def render_equity_gex() -> None:
         "데리빗 계산과 분리되어 있습니다. 단독 실행: streamlit run equitygex/app.py --server.port 8522"
     )
     key = load_api_key()
-    if not key:
-        st.warning(
-            "Unusual Whales API 키가 없어 숫자를 보여 주지 않습니다. UW_API_KEY를 환경변수나 "
-            "C:/Users/camel/uw-flow/.env 에 한 줄로 넣으면 30분 안에 이 탭이 채워집니다. "
-            "키는 채팅에 붙이지 마세요."
-        )
-        st.dataframe(pd.DataFrame([{"구분": g, "티커": t, "GEX": "키 없음"} for g, t in UNIVERSE]),
-                     use_container_width=True, hide_index=True)
-        return
-    try:
-        rows = _cached_board(key)
-    except Exception as exc:
-        st.error(f"Unusual Whales 조회에 실패했습니다: {exc}")
-        return
+    if key:
+        try:
+            rows = _cached_board(key)
+        except Exception as exc:
+            st.error(f"Unusual Whales 조회에 실패했습니다: {exc}")
+            return
+    else:
+        snap = snapshot.load()
+        if snap is None:
+            st.warning(
+                "Unusual Whales API 키도, Claude가 받아 둔 스냅샷도 없어 숫자를 보여 주지 않습니다. UW_API_KEY를 "
+                "환경변수나 C:/Users/camel/uw-flow/.env 에 한 줄로 넣거나(키는 채팅에 붙이지 마세요), Claude에게 "
+                "'GEX 갱신해'라고 하면 스냅샷이 생깁니다."
+            )
+            st.dataframe(pd.DataFrame([{"구분": g, "티커": t, "GEX": "키 없음"} for g, t in UNIVERSE]),
+                         use_container_width=True, hide_index=True)
+            return
+        rows = snapshot.board(snap)
+        age = snapshot.age_hours(snap)
+        ts = snapshot.fetched_at(snap)
+        when = "시각 불명" if ts is None else f"{ts:%Y-%m-%d %H:%M} UTC, {age:.0f}시간 전"
+        msg = (f"스냅샷 모드: API 키가 없어 Claude가 Unusual Whales 커넥터로 받아 둔 값을 보여 줍니다({when}). "
+               "대시보드가 스스로 갱신하지 않습니다. 새 값은 Claude에게 'GEX 갱신해'라고 하세요. "
+               "행사가별 그래프는 스냅샷에 없습니다.")
+        if age is not None and age > snapshot.STALE_HOURS:
+            st.warning(msg + f" {snapshot.STALE_HOURS}시간이 넘은 값입니다.")
+        else:
+            st.info(msg)
 
     st.dataframe(summary_frame(rows), use_container_width=True, hide_index=True)
     live = [row for row in rows if not row["error"]]
