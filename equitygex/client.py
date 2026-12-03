@@ -58,12 +58,14 @@ def fetch_ticker(group: str, ticker: str, key: str) -> dict:
     strikes = _get(f"/api/stock/{ticker}/greek-exposure/strike", key)
     optional = {}
     for name, path in (("quote", f"/api/stock/{ticker}/stock-state"),
-                       ("levels", f"/api/stock/{ticker}/gex-levels?source={LEVELS_SOURCE}")):
+                       ("levels", f"/api/stock/{ticker}/gex-levels?source={LEVELS_SOURCE}"),
+                       ("expiry", f"/api/stock/{ticker}/greek-exposure/expiry")):
         try:
             optional[name] = _get(path, key)
         except RuntimeError:
             optional[name] = None
-    return summarize_ticker(group, ticker, exposure, strikes, optional["quote"], optional["levels"])
+    return summarize_ticker(group, ticker, exposure, strikes, optional["quote"], optional["levels"],
+                            expiry_payload=optional["expiry"])
 
 
 def fetch_board(key: str) -> list:

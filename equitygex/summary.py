@@ -8,6 +8,14 @@ Field names were checked against live responses on 2026-12-03 (IBIT, COIN, MSTR,
 - ``/api/stock/{t}/gex-levels?source=oi``: ``call_wall``, ``put_wall``, ``gamma_flip``, ``gamma_magnet`` (strings
   or null), ``nearby_flips``, ``date``, ``time``. ``put_wall`` is null when no strike below spot has positive
   net gamma.
+- ``/api/stock/{t}/greek-exposure/expiry``: ``data[]`` rows with ``expiry``, ``dte``, ``call_gex``, ``put_gex``.
+
+Units (checked 2026-12-03): every gamma value above is in **shares per $1 move** (sum of OI x gamma x 100).
+COIN 2026-12-04 ``call_gex`` 118,023.46 equals the chain's sum of open_interest x gamma x 100 exactly. So the
+raw numbers are not comparable across tickers with different prices; ``dollar_1pct`` turns them into the
+dollar amount dealers must hedge per 1% move (shares x 0.01 x price x price), and ``shares_1pct`` into the
+shares they trade per 1% move. Regime is the sign of net gamma, as Unusual Whales advises; ``gamma_flip`` is
+a zero crossing that can be far from spot and is not used for the regime.
 """
 
 from typing import Iterable, List, Optional
@@ -133,8 +141,56 @@ def spot_price(payload) -> Optional[float]:
     return None
 
 
+FAR = 0.30  # a level more than 30% from the price is shown as far (weak)
+
+
+def dollar_1pct(shares_per_dollar: Optional[float], spot: Optional[float]) -> Optional[float]:
+    """Dollars of stock dealers hedge for a 1% move."""
+    if shares_per_dollar is None or not spot:
+        return None
+    return shares_per_dollar * 0.01 * spot * spot
+
+
+def shares_1pct(shares_per_dollar: Optional[float], spot: Optional[float]) -> Optional[float]:
+    """Shares dealers trade for a 1% move."""
+    if shares_per_dollar is None or not spot:
+        return None
+    return shares_per_dollar * 0.01 * spot
+
+
+def distance(level: Optional[float], spot: Optional[float]) -> Optional[float]:
+    if level is None or not spot:
+        return None
+    return level / spot - 1
+
+
+def expiry_rows(payload) -> List[dict]:
+    out = []
+    for row in _rows(payload):
+        if not row.get("expiry"):
+            continue
+        out.append({"expiry": str(row["expiry"])[:10], "dte": _opt(row.get("dte")),
+                    "call_gex": _num(row.get("call_gex")), "put_gex": _num(row.get("put_gex"))})
+    out.sort(key=lambda r: r["expiry"])
+    return out
+
+
+def nearest_expiry(rows: List[dict], total_abs: Optional[float] = None) -> Optional[dict]:
+    """The next expiry (after today) and its share of all gamma (|call| + |put|). ``total_abs`` defaults to the sum over
+    ``rows``; pass the daily total when only the nearest row is known (snapshot)."""
+    # an expiry with dte 0 is gone after today's close, so the next one is the one that matters
+    live = [r for r in rows if r["dte"] is None or r["dte"] >= 1] or [r for r in rows if r["dte"] == 0]
+    if not live:
+        return None
+    near = live[0]
+    total = total_abs if total_abs else sum(abs(r["call_gex"]) + abs(r["put_gex"]) for r in rows)
+    mine = abs(near["call_gex"]) + abs(near["put_gex"])
+    return {**near, "net_gex": near["call_gex"] + near["put_gex"], "share": mine / total if total else None}
+
+
 def summarize_ticker(group: str, ticker: str, exposure_payload, strike_payload, quote_payload=None,
-                     levels_payload=None, error: str = "") -> dict:
+                     levels_payload=None, error: str = "", expiry_payload=None, near_expiry=None) -> dict:
+    """``near_expiry``: a single nearest-expiry row (snapshot) when the full expiry payload is not there."""
     history = exposure_history(exposure_payload) if exposure_payload else []
     last = history[-1] if history else {"date": "", "call_gamma": 0.0, "put_gamma": 0.0, "net_gex": 0.0}
     prev = history[-2] if len(history) > 1 else None
@@ -149,6 +205,21 @@ def summarize_ticker(group: str, ticker: str, exposure_payload, strike_payload, 
         levels_from = "UW"
     spot = spot_price(quote_payload) if quote_payload else None
     flip = levels["flip"]
+    has = bool(history)
+    net = last["net_gex"] if has else None
+    prev_net = prev["net_gex"] if prev else None
+    total_abs = abs(last["call_gamma"]) + abs(last["put_gamma"]) if has else None
+    if expiry_payload:
+        near = nearest_expiry(expiry_rows(expiry_payload))
+    elif near_expiry:
+        near = nearest_expiry(expiry_rows({"data": [near_expiry]}), total_abs)
+    else:
+        near = None
+    if near and net is not None:  # what is left once that expiry is gone
+        after = net - near["net_gex"]
+        near["after_net_gex"] = after
+        near["after_usd"] = dollar_1pct(after, spot)
+        near["after_regime"] = None if after == 0 else ("양" if after > 0 else "음")
     return {
         "group": group,
         "ticker": ticker,
@@ -158,15 +229,24 @@ def summarize_ticker(group: str, ticker: str, exposure_payload, strike_payload, 
         "call_gamma": last["call_gamma"],
         "put_gamma": last["put_gamma"],
         "net_gex": last["net_gex"],
-        "prev_net_gex": prev["net_gex"] if prev else None,
+        "prev_net_gex": prev_net,
+        "net_usd": dollar_1pct(net, spot),
+        "call_usd": dollar_1pct(last["call_gamma"] if has else None, spot),
+        "put_usd": dollar_1pct(last["put_gamma"] if has else None, spot),
+        "change_usd": None if prev_net is None else dollar_1pct(net - prev_net, spot),
+        "hedge_shares": shares_1pct(net, spot),
+        "regime": None if net is None or net == 0 else ("양" if net > 0 else "음"),
         "call_wall": levels["call_wall"],
         "put_wall": levels["put_wall"],
         "flip": flip,
         "magnet": levels["magnet"],
+        "flip_dist": distance(flip, spot),
+        "call_wall_dist": distance(levels["call_wall"], spot),
+        "put_wall_dist": distance(levels["put_wall"], spot),
         "nearby_flips": levels["nearby_flips"],
         "levels_time": levels["time"],
         "levels_from": levels_from,
-        "above_flip": None if spot is None or flip is None else spot >= flip,
+        "near_expiry": near,
         "history": history,
         "strikes": strikes,
     }

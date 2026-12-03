@@ -1,8 +1,16 @@
-# 작업 인계 v0.6.0
+# 작업 인계 v0.6.1
 
-이 문서만 읽고 이어서 작업한다. 채팅 기록은 필요 없다. 저장소는 `https://github.com/forworldapp/derioption1` 이다. v0.6.0은 브랜치 `feat/equitygex-complete`에 있고, 검수 뒤 `master`에 머지한다.
+이 문서만 읽고 이어서 작업한다. 채팅 기록은 필요 없다. 저장소는 `https://github.com/forworldapp/derioption1` 이다. v0.6.0은 `master`에 있다. v0.6.1(단위·감마 상태 수정, 다음 만기)은 브랜치 `fix/equitygex-units-regime`에 있고, 검수 뒤 머지한다.
 
-## 상태 (v0.6.0)
+## 상태 (v0.6.1)
+
+v0.6.1에서 고친 것:
+
+- **단위:** Unusual Whales 감마 값은 달러가 아니라 '1달러 움직일 때 주식 수'(미결제 × 감마 × 100)다. COIN 12/4 만기 `call_gex` 118,023.46이 체인의 open_interest × gamma × 100 합과 정확히 같았다. 가격이 다른 종목끼리 비교할 수 없으므로, 화면은 1% 움직일 때 딜러가 헤지할 달러 금액(주식 수 × 0.01 × 가격²)과 주식 수(× 0.01 × 가격)로 바꿔 보여 준다. v0.6.0의 '순 GEX (백만)' 비교는 틀렸다(IBIT가 실제보다 크게, HOOD가 작게 보였다).
+- **감마 상태:** v0.6.0의 '가격 위치(플립 위/아래)'를 없앴다. Unusual Whales 문서가 상태 판단에는 플립이 아니라 순 감마의 부호를 쓰라고 한다. BMNR은 순 감마가 양수인데 가격이 플립 바로 아래라 '플립 아래'로 보였다.
+- **레벨 거리:** 플립·콜월·풋월에 가격에서의 거리(%)를 붙이고 30%보다 멀면 '멂'으로 표시한다(IBIT·COIN 풋월 $5 같은 값).
+- **다음 만기:** `greek-exposure/expiry`로 오늘 다음 만기의 비중과, 그 만기를 뺀 순 GEX('만기 지나면')를 보여 준다. 부호가 바뀌면 ⚠ 바뀜(12/3의 HOOD).
+
 
 `주식·ETF GEX` 탭은 완성됐다. 대시보드가 스스로 갱신하려면 Unusual Whales API 키가 필요하다. 키가 없으면 Claude가 받아 둔 스냅샷 파일을 보여 주고(아래 '스냅샷 모드'), 그것도 없으면 일곱 행 모두 `키 없음`만 보여 주며 숫자를 만들지 않는다.
 
@@ -36,7 +44,7 @@ UW_API_KEY=
 
 갱신 절차 (Claude):
 
-1. 커넥터로 일곱 종목마다 `get_greek_exposure_by_ticker`(timeframe `2D`), `get_gex_levels`(source `oi`), `get_ticker_ohlc_latest_or_date`(limit 1)를 부른다.
+1. 커넥터로 일곱 종목마다 `get_greek_exposure_by_ticker`(timeframe `2D`), `get_gex_levels`(source `oi`), `get_ticker_ohlc_latest_or_date`(limit 1), `get_greek_exposure_by_expiry`를 부른다. 만기별은 dte 1 이상인 첫 행만 `near_expiry`로 옮긴다(비중은 하루 전체 값과 견줘 어림).
 2. 응답 값을 바꾸지 않고 위 형식으로 파일에 쓴다. `fetched_at`은 받은 시각(UTC)이다.
 3. `python -m equitygex.snapshot` 출력의 순 GEX·플립·벽이 응답과 같은지 대조한다.
 
@@ -63,6 +71,7 @@ UW_API_KEY=
 | 일별 감마 (1개월) | `GET /api/stock/{ticker}/greek-exposure?timeframe=1M` | 그 행 오류 |
 | 행사가별 감마 | `GET /api/stock/{ticker}/greek-exposure/strike` | 그 행 오류 |
 | 레벨 | `GET /api/stock/{ticker}/gex-levels?source=oi` | 행사가 분포로 어림, 레벨 칸 `계산` |
+| 만기별 감마 | `GET /api/stock/{ticker}/greek-exposure/expiry` | 다음 만기 칸 `—` |
 | 가격 | `GET /api/stock/{ticker}/stock-state` | 가격 `—` |
 
 확인된 응답 (2026-12-03):
@@ -70,9 +79,10 @@ UW_API_KEY=
 - 일별: `data[]`, 오래된 날부터. `date`, `call_gamma`, `put_gamma`는 문자열이고 풋 감마는 이미 음수다. 순 GEX = 둘의 합. 전일 대비 = 마지막 두 행의 순 GEX 차이.
 - 행사가: `data[]`에 `strike`(문자열), `call_gex`, `put_gex`(숫자). 1달러 행사가부터 깊은 외가격까지 다 온다. 화면은 가격 ±35%만 그린다.
 - 레벨: `call_wall`, `put_wall`, `gamma_flip`, `gamma_magnet`(문자열 또는 null), `nearby_flips`(최대 5개), `date`, `time`(UTC), `source`. 정의는 Unusual Whales 문서 그대로다: 콜월 = 가격 위에서 순 감마가 가장 큰 양수 행사가, 풋월 = 가격 아래에서 가장 큰 양수 행사가(없으면 null, MSTR·BMNR·ETHA가 그랬다), 자석 = 절댓값이 가장 큰 행사가, 플립 = 가격에서 가장 가까운 0 감마 지점. `source=oi`로 일별 감마와 같은 미결제 기준을 쓴다(기본값 `vol`은 장중 체결 방향 기준).
-- 단위: Unusual Whales가 주는 감마 노출 값을 백만 단위로만 줄여 보여 준다. 다른 환산은 하지 않는다.
+- 만기별: `data[]`에 `expiry`, `dte`, `call_gex`, `put_gex`. dte 0(오늘 만기)은 장 마감 뒤 사라지므로 dte 1 이상 중 가장 가까운 것을 '다음 만기'로 쓴다.
+- 단위: 모든 감마 값은 1달러당 주식 수다. 달러 환산 = × 0.01 × 가격² (1% 움직임당). 일별 그래프는 현재가로 환산한다.
 
-2026-12-03 확인값 (미결제 기준, 18:39 UTC 계산):
+2026-12-03 확인값 (미결제 기준, 18:39 UTC 계산). 순 GEX는 v0.6.0 표기(1달러당 주식 수, 백만)다. 달러로는 COIN −$12.6M, MSTR −$19.7M, BMNR +$1.7M, HOOD +$8.5M, IBIT −$82.7M, ETHA −$6.4M, BSOL +$0.1M (1% 움직임당, 19:09 UTC 가격):
 
 | 티커 | 종가 | 순 GEX | 플립 | 콜월 | 풋월 |
 |---|---|---|---|---|---|

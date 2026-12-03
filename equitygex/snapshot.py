@@ -11,7 +11,11 @@ Format::
      "tickers": {"IBIT": {"group": "ETF",
                           "exposure": [{"date": "2026-12-02", "call_gamma": "...", "put_gamma": "..."}, ...],
                           "levels": {<gex-levels response>},
-                          "close": 29.395, "close_date": "2026-12-03"}}}
+                          "close": 29.395, "close_date": "2026-12-03",
+                          "near_expiry": {"expiry": "2026-12-04", "dte": 1, "call_gex": ..., "put_gex": ...}}}}
+
+``near_expiry`` (optional) is the first row of greek-exposure/expiry; its share is measured against the daily
+total, so it is approximate.
 
 Check what is in the file:  python -m equitygex.snapshot
 """
@@ -64,7 +68,7 @@ def board(snap: dict) -> list:
             continue
         quote = {"data": {"close": t["close"]}} if t.get("close") is not None else None
         row = summarize_ticker(t.get("group", group), ticker, {"data": t.get("exposure") or []}, None, quote,
-                               t.get("levels"), error=str(t.get("error") or ""))
+                               t.get("levels"), error=str(t.get("error") or ""), near_expiry=t.get("near_expiry"))
         row["close_date"] = t.get("close_date", "")
         rows.append(row)
     return rows
@@ -80,9 +84,12 @@ def main() -> int:
         if r["error"]:
             print(f"{r['ticker']:5} error: {r['error']}")
             continue
-        chg = "" if r["prev_net_gex"] is None else f"{(r['net_gex'] - r['prev_net_gex']) / 1e6:+.2f}M"
-        print(f"{r['ticker']:5} {r['as_of']} close {r['spot']} net {r['net_gex'] / 1e6:+.2f}M (chg {chg}) "
-              f"flip {r['flip']} call_wall {r['call_wall']} put_wall {r['put_wall']} magnet {r['magnet']}")
+        usd = "-" if r["net_usd"] is None else f"{r['net_usd'] / 1e6:+.2f}M$"
+        near = r["near_expiry"]
+        ne = "-" if not near else f"{near['expiry']} {near['share']:.0%}" if near.get("share") is not None else near["expiry"]
+        print(f"{r['ticker']:5} {r['as_of']} close {r['spot']} net {r['net_gex']:+,.0f} sh/$ = {usd} per 1% "
+              f"regime {r['regime']} flip {r['flip']} call_wall {r['call_wall']} put_wall {r['put_wall']} "
+              f"magnet {r['magnet']} nearest {ne}")
     return 0
 
 
